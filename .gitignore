@@ -1,5 +1,7 @@
 # Secrets -- never commit
 FancyPhotoPicker Credentials.json
+# Any other credentials file copied in from a sibling tool (e.g. "Piwigo Credentials.json")
+*Credentials*.json
 
 # Python virtual environment
 .venv/
