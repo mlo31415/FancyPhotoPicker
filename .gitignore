@@ -1,0 +1,20 @@
+# Secrets -- never commit
+FancyPhotoPicker Credentials.json
+
+# Python virtual environment
+.venv/
+
+# Python bytecode / caches
+__pycache__/
+*.py[cod]
+
+# PyInstaller build artifacts
+build/
+dist/
+*.exe
+
+# IDE
+.idea/
+
+# Runtime / per-user state (the last page shown, the window's place)
+FancyPhotoPicker Settings.json
