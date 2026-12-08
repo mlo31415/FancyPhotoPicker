@@ -87,7 +87,7 @@ def ProgramDirectory() -> str:
     return os.path.dirname(os.path.abspath(__file__))
 
 
-# The settings: the last page the browser showed, and where the window was.  A missing or
+# The settings: the last page the browser showed, and where the windows were.  A missing or
 # unreadable file just means starting afresh.
 def ReadSettings() -> dict:
     try:
@@ -106,6 +106,42 @@ def WriteSettings(settings: dict) -> None:
             json.dump(settings, f, indent=2)
     except OSError:
         pass        # Losing the last URL is no reason to stop anyone working
+
+
+# A window's place, moved (and if need be shrunk) to lie wholly on a screen.  A window whose
+# middle is on a screen stays on that one; one whose middle is on none -- the monitor it was
+# on has gone, or the screens have been rearranged -- goes to the screen nearest to it.
+def OnScreen(rect: wx.Rect) -> wx.Rect:
+    cx, cy=rect.x+rect.width//2, rect.y+rect.height//2
+
+    def Distance(area: wx.Rect) -> int:     # From the window's middle to the screen; 0 if on it
+        dx=max(area.x-cx, 0, cx-(area.x+area.width-1))
+        dy=max(area.y-cy, 0, cy-(area.y+area.height-1))
+        return dx*dx+dy*dy
+
+    area=min((wx.Display(i).GetClientArea() for i in range(wx.Display.GetCount())), key=Distance)
+    width=min(rect.width, area.width)
+    height=min(rect.height, area.height)
+    x=min(max(rect.x, area.x), area.x+area.width-width)
+    y=min(max(rect.y, area.y), area.y+area.height-height)
+    return wx.Rect(x, y, width, height)
+
+
+# Remember where a window is, under its own name in the settings.  A minimised window's place
+# is not worth keeping, and a maximised one's is the screen's: the place it had before is kept.
+def SaveWindowPlace(settings: dict, key: str, window: wx.TopLevelWindow) -> None:
+    if window.IsIconized() or window.IsMaximized():
+        return
+    r=window.GetRect()
+    settings[key]=[r.x, r.y, r.width, r.height]
+
+
+# The place a window was saved with, or None if it has not been saved yet.
+def SavedWindowPlace(settings: dict, key: str) -> wx.Rect|None:
+    try:
+        return wx.Rect(*[int(v) for v in settings[key]])
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 class FPPError(Exception):
@@ -316,7 +352,7 @@ def CopyToClipboard(text: str) -> bool:
 # On a successful copy the dialog ends with wx.ID_OK and Wikitext holds what went on the
 # clipboard.
 class PhotoDialog(wx.Dialog):
-    def __init__(self, parent: wx.Window, photo: Photo):
+    def __init__(self, parent: wx.Window, photo: Photo, settings: dict):
         super().__init__(parent, title=f"Photo {photo.Id}", style=wx.DEFAULT_DIALOG_STYLE|wx.RESIZE_BORDER)
         self.Photo=photo
         self.Wikitext=""
@@ -353,7 +389,16 @@ class PhotoDialog(wx.Dialog):
         copyButton.Bind(wx.EVT_BUTTON, self.OnCopyToFancy)
         self.SetSizerAndFit(sizer)
         self.SetMinSize(self.GetSize())
-        self.CentreOnParent()
+
+        # Where it was last time, but never smaller than this photo needs: photos differ in
+        # size, and a dialog sized for a small one would cut a big one off.
+        saved=SavedWindowPlace(settings, "PhotoDialog")
+        if saved is not None:
+            fitted=self.GetSize()
+            self.SetRect(OnScreen(wx.Rect(saved.x, saved.y, max(saved.width, fitted.width), max(saved.height, fitted.height))))
+        else:
+            self.CentreOnParent()
+            self.SetRect(OnScreen(self.GetRect()))
 
     def OnCopyToFancy(self, event: wx.CommandEvent) -> None:
         caption=" ".join(self.CaptionBox.GetValue().split())
@@ -419,11 +464,14 @@ class MainFrame(wx.Frame):
         self.CreateStatusBar()
         self.SetStatusText("Right-click a photo, or anywhere on a photo's own page, to select it.")
 
-        self.SetSize(self.FromDIP(wx.Size(1200, 900)))
-        if "Rect" in self.Settings:
-            rect=wx.Rect(*self.Settings["Rect"])
-            if wx.Display.GetFromPoint(rect.GetTopLeft()) != wx.NOT_FOUND:     # Not on a monitor which has gone away
-                self.SetRect(rect)
+        saved=SavedWindowPlace(self.Settings, "MainWindow")
+        if saved is not None:
+            self.SetRect(OnScreen(saved))
+        else:
+            self.SetSize(self.FromDIP(wx.Size(1200, 900)))
+            self.Centre()
+        if self.Settings.get("MainWindowMaximized"):
+            self.Maximize()
         self.Bind(wx.EVT_CLOSE, self.OnClose)
 
         self.Browser.LoadURL(self.Settings.get("LastURL") or DefaultURL)
@@ -496,17 +544,20 @@ class MainFrame(wx.Frame):
             wx.MessageBox(str(e), "FancyPhotoPicker", wx.OK|wx.ICON_ERROR, self)
             return
 
-        with PhotoDialog(self, photo) as dlg:
-            if dlg.ShowModal() == wx.ID_OK:
+        with PhotoDialog(self, photo, self.Settings) as dlg:
+            result=dlg.ShowModal()
+            SaveWindowPlace(self.Settings, "PhotoDialog", dlg)
+            WriteSettings(self.Settings)
+            if result == wx.ID_OK:
                 self.SetStatusText(f"On the clipboard: {dlg.Wikitext}")
             else:
                 self.SetStatusText("")
 
     def OnClose(self, event: wx.CloseEvent) -> None:
-        if not self.IsIconized() and not self.IsMaximized():
-            r=self.GetRect()
-            self.Settings["Rect"]=[r.x, r.y, r.width, r.height]
-            WriteSettings(self.Settings)
+        SaveWindowPlace(self.Settings, "MainWindow", self)
+        if not self.IsIconized():
+            self.Settings["MainWindowMaximized"]=self.IsMaximized()
+        WriteSettings(self.Settings)
         event.Skip()
 
 
