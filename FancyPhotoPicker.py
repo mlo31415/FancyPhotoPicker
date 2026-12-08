@@ -9,6 +9,11 @@ to a photo and right-click either its thumbnail in an album or anywhere on the p
 page, and choose Select Photo.  (Piwigo names every photo by a number in its links --
 picture.php?/1234 -- and that number is how the photo is found.)
 
+The photo is fetched as an anonymous visitor would, unless there is a "Piwigo Credentials.json"
+beside FPP -- the same file the other Piwigo tools use -- in which case FPP logs in with it
+first, and photos only members can see can be copied too.  (Being logged in in FPP's own
+browser does not count: that login stays in the browser.)
+
 A dialog then shows the photo with three boxes to edit, filled in from the photo site:
 
     File name   the name of the file on Fancy, made from the caption
@@ -42,6 +47,7 @@ import wx.html2
 
 SettingsFileName="FancyPhotoPicker Settings.json"
 CredentialsFileName="FancyPhotoPicker Credentials.json"
+PiwigoCredentialsFileName="Piwigo Credentials.json"
 
 DefaultURL="https://photos.fanac.org/"
 PiwigoAPI="https://photos.fanac.org/ws.php"
@@ -241,19 +247,59 @@ def ThumbnailWikitext(fileName: str, caption: str, credit: str) -> str:
     return f"[[File:{fileName}|thumb|right|{text}]]"
 
 
+# A session with the photo site, and the address of its API.  If "Piwigo Credentials.json" is
+# beside FPP it is logged in with that -- the file the other Piwigo tools use, in the same form:
+#
+#   {"url": "https://photos.fanac.org", "username": "...", "password": "...", "verify_ssl": true}
+#
+# -- and if not it is anonymous.  A file which is there but will not log in is reported rather
+# than quietly passed over: whoever put it there expects to see what that account can.
+def PiwigoSession() -> tuple[requests.Session, str, bool]:
+    session=requests.Session()
+    session.headers["User-Agent"]=UserAgent
+    path=os.path.join(ProgramDirectory(), PiwigoCredentialsFileName)
+    if not os.path.exists(path):
+        return session, PiwigoAPI, False
+
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            creds=json.load(f)
+    except (OSError, json.JSONDecodeError) as e:
+        raise FPPError(f"'{PiwigoCredentialsFileName}' cannot be read: {e}")
+    if not isinstance(creds, dict) or not creds.get("username") or not creds.get("password"):
+        raise FPPError(f"'{PiwigoCredentialsFileName}' needs a username and a password.")
+    api=creds["url"].strip().rstrip("/")+"/ws.php" if creds.get("url") else PiwigoAPI
+    session.verify=creds.get("verify_ssl", True)
+
+    try:
+        reply=session.post(api, params={"format": "json"}, timeout=30,
+                           data={"method": "pwg.session.login", "username": creds["username"], "password": creds["password"]}).json()
+        if reply.get("stat") == "ok":
+            reply=session.get(api, params={"format": "json", "method": "pwg.session.getStatus"}, timeout=30).json()
+    except (requests.RequestException, ValueError) as e:
+        raise FPPError(f"The photo site could not be reached to log in:\n\n{e}")
+    if reply.get("stat") != "ok" or reply.get("result", {}).get("username") in (None, "guest"):
+        raise FPPError(f"The photo site refused the login in '{PiwigoCredentialsFileName}' "
+                       f"({reply.get('message', 'no reason given')}).\n\nTake the file away to fetch photos anonymously.")
+    return session, api, True
+
+
 # One photo off the photo site, with what is known about it.
 class Photo:
     def __init__(self, photoId: int):
         self.Id=photoId
+        session, api, loggedIn=PiwigoSession()
         try:
-            r=requests.get(PiwigoAPI, params={"format": "json", "method": "pwg.images.getInfo", "image_id": photoId},
-                           headers={"User-Agent": UserAgent}, timeout=30)
+            r=session.get(api, params={"format": "json", "method": "pwg.images.getInfo", "image_id": photoId}, timeout=30)
             reply=r.json()      # Not raise_for_status(): a photo Piwigo won't give out comes back as a 404 with its reason in the JSON
         except (requests.RequestException, ValueError) as e:
             raise FPPError(f"The photo site could not be asked about photo {photoId}:\n\n{e}")
         if reply.get("stat") != "ok":
-            raise FPPError(f"The photo site would not give out photo {photoId} ({reply.get('message', 'no reason given')}).\n\n"
-                           "Only photos which anyone can see can be copied.")
+            if loggedIn:
+                why=f"The account in '{PiwigoCredentialsFileName}' cannot see it."
+            else:
+                why=f"Only photos which anyone can see can be copied, unless a '{PiwigoCredentialsFileName}' is put beside FPP."
+            raise FPPError(f"The photo site would not give out photo {photoId} ({reply.get('message', 'no reason given')}).\n\n{why}")
         info=reply["result"]
 
         self.PageURL=info.get("page_url") or f"https://photos.fanac.org/picture.php?/{photoId}"
@@ -268,7 +314,7 @@ class Photo:
         self.Credit=CreditFromAuthor(info.get("author"))
 
         try:
-            r=requests.get(self.ImageURL, headers={"User-Agent": UserAgent}, timeout=120)
+            r=session.get(self.ImageURL, timeout=120)
             r.raise_for_status()
         except requests.RequestException as e:
             raise FPPError(f"Photo {photoId} could not be downloaded:\n\n{e}")
