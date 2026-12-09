@@ -335,6 +335,23 @@ class Fancy:
             raise FPPError(f"Fancy refused the login for {creds['username']}:\n\n"
                            f"{reply.get('login', {}).get('reason', reply)}\n\n"
                            f"The username in '{CredentialsFileName}' is the account name, '@', and the bot's name.")
+        self.CheckRights(creds["username"])
+
+    # A bot password has only the rights its grants give it, and an upload needs three: the
+    # upload itself, and creating and editing the file's own page.  Without them Fancy just
+    # says the action is "limited to users in the group: Users", which helps nobody.
+    NeededRights={"upload": "Upload new files", "edit": "Edit existing pages", "createpage": "Create, edit, and move pages"}
+
+    def CheckRights(self, username: str) -> None:
+        user=self.Get(action="query", meta="userinfo", uiprop="rights")["query"]["userinfo"]
+        if "anon" in user:
+            raise FPPError(f"Fancy accepted the login for {username}, but then did not recognise it.")
+        missing=[grant for right, grant in self.NeededRights.items() if right not in user.get("rights", [])]
+        if missing:
+            raise FPPError(f"Logged in to Fancy as {user.get('name', username)}, but the bot password may not upload.\n\n"
+                           f"On Fancy, go to Special:BotPasswords, choose the bot, and tick:\n\n"+
+                           "\n".join(f"    {g}" for g in missing)+
+                           "\n\nIf they are ticked already, the account itself is not allowed to upload.")
 
     def Get(self, **params) -> dict:
         return self.Call("get", params)
